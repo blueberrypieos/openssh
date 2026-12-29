@@ -1,0 +1,54 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 The Blueberry Pie OS Authors
+set -e
+job=$DPKG_ROOT/System/Library/LaunchDaemons/com.blueberrypieos.system.sshd.plist
+off=$DPKG_ROOT/private/var/db/sshd-off
+
+# In a chroot the processes and launchd are those of the system outside.
+in_chroot() {
+	case $(stat -f %i /) in 2|34) ;; *) return 0 ;; esac
+	[ "$(df -P / 2>/dev/null | awk 'NR == 2 { print $NF }')" != / ]
+}
+
+# An sshd on any port, or one that has ended by itself since the start.
+sshd_runs() {
+	[ -e /var/run/sshd.pid ] || ps -axo command= | grep -q '^sshd: .*\[listener\]'
+}
+
+# Before this version /etc/rc started sshd. Who has changed that file, and has
+# no sshd, has switched ssh off.
+switched_off() {
+	packaged=$(dpkg-query -W -f '${Conffiles}\n' base-files | awk '$1 ~ /\/etc\/rc$/ { print $2 }')
+	[ -n "$packaged" ] && [ "$(md5 -q /etc/rc)" != "$packaged" ] && ! sshd_runs
+}
+
+if [ "$1" = install ] && [ -e "$job.removed" ] && [ ! -e "$job" ]; then
+	mv "$job.removed" "$job"
+fi
+
+# The job's file is a configuration file, which dpkg puts in its place only
+# when it configures this package. base-files, whose /etc/rc no longer starts
+# sshd, is configured before that. A start in between needs the job, unless
+# ssh is off: then the postinst switches the job off.
+if [ "$1" = upgrade ] && dpkg --compare-versions "$2" lt 10.6p1+ds1-3~; then
+	if [ -z "$DPKG_ROOT" ] && ! in_chroot; then
+		if sshd_runs; then
+			# The note of an upgrade that was never finished.
+			rm -f "$off"
+		elif switched_off; then
+			: > "$off"
+		fi
+	fi
+	if [ -e "$off" ]; then
+		rm -f "$job"
+	elif ! grep -q '^</plist>$' "$job" 2>/dev/null; then
+		mkdir -p "${job%/*}"
+		cat > "$job.new" <<'EOF' || { rm -f "$job.new"; exit 1; }
+@JOB@
+EOF
+		chmod 644 "$job.new"
+		sync
+		mv "$job.new" "$job"
+	fi
+fi

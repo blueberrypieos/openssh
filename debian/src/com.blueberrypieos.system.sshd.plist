@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: BSD-2-Clause
+Copyright (c) 2026 The Blueberry Pie OS Authors -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.blueberrypieos.system.sshd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/sshd-start</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>UserName</key>
+	<string>root</string>
+</dict>
+</plist>

@@ -5,6 +5,7 @@
 include /usr/share/pietoolchain/rules.mk
 
 SRC := $(W)/src
+JOB := com.blueberrypieos.system.sshd.plist
 export PIE_REPRO_SOURCE := $(SRC)
 BINUTILS := $(TOOLCHAIN)/prefix/bin/aarch64-apple-darwin
 FEATURES := __APPLE_AUDIT_BSM_LOGOUT_FIX__ __APPLE_AUDIT_SESSION_ALWAYS__ __APPLE_DISPLAY_VAR__ \
@@ -36,7 +37,25 @@ $(OBJ)/.built: $(OBJ)/.configured
 install: all
 	$(MAKE) -C $(OBJ) install-nokeys DESTDIR=$(ROOT)
 	install -D -m 644 $(SRCROOT)/debian/pam.d/sshd $(ROOT)/etc/pam.d/sshd
-	printf '\nAcceptEnv LANG LC_*\nUsePAM yes\nPasswordAuthentication yes\nKbdInteractiveAuthentication yes\nPermitRootLogin no\n' >> $(ROOT)/etc/ssh/sshd_config
+	sed -i -e '/^#Port /e cat $(SRCROOT)/debian/sshd_config.head' $(ROOT)/etc/ssh/sshd_config
+	cat $(SRCROOT)/debian/sshd_config.tail >> $(ROOT)/etc/ssh/sshd_config
+	test "$$(grep -c '^Include' $(ROOT)/etc/ssh/sshd_config)" = 2
+	install -d -m 755 $(ROOT)/etc/ssh/sshd_config.d
+	install -D -m 755 $(SRCROOT)/debian/src/sshd-start $(ROOT)/usr/libexec/sshd-start
+	install -d -m 755 $(ROOT)/usr/share/openssh
+	install -m 644 $(SRCROOT)/debian/src/no-passwords $(SRCROOT)/debian/src/no-passwords.match $(ROOT)/usr/share/openssh/
+	install -D -m 644 $(SRCROOT)/debian/src/$(JOB) $(ROOT)/System/Library/LaunchDaemons/$(JOB)
+	install -D -m 755 $(SRCROOT)/debian/postinst $(ROOT)/DEBIAN/postinst
+	install -m 755 $(SRCROOT)/debian/prerm $(SRCROOT)/debian/postrm $(ROOT)/DEBIAN/
+	sed -e '/^@JOB@$$/{r $(SRCROOT)/debian/src/$(JOB)' -e 'd}' $(SRCROOT)/debian/preinst.in > $(ROOT)/DEBIAN/preinst
+	chmod 755 $(ROOT)/DEBIAN/preinst
 	printf '\nHost *\n    SendEnv LANG LC_*\n' >> $(ROOT)/etc/ssh/ssh_config
 
-.PHONY: all install
+# launchctl unload -w writes into the job's file, so it is a configuration file.
+binary: conffile
+conffile: binary-arch
+	echo /System/Library/LaunchDaemons/$(JOB) >> $(PKG)/DEBIAN/conffiles
+	touch -d @$(SOURCE_DATE_EPOCH) $(PKG)/DEBIAN/conffiles $(PKG)/DEBIAN
+	dpkg-deb --root-owner-group -Zxz --build $(PKG) ..
+
+.PHONY: all install conffile

@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 The Blueberry Pie OS Authors
+set -e
+
+# In a chroot the processes and launchd are those of the system outside.
+in_chroot() {
+	case $(stat -f %i /) in 2|34) ;; *) return 0 ;; esac
+	[ "$(df -P / 2>/dev/null | awk 'NR == 2 { print $NF }')" != / ]
+}
+
+if [ "$1" = remove ] && [ -z "$DPKG_ROOT" ] && ! in_chroot; then
+	launchctl unload /System/Library/LaunchDaemons/com.blueberrypieos.system.sshd.plist 2>/dev/null || :
+fi

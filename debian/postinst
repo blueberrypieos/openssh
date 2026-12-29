@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 The Blueberry Pie OS Authors
+set -e
+job=$DPKG_ROOT/System/Library/LaunchDaemons/com.blueberrypieos.system.sshd.plist
+off=$DPKG_ROOT/private/var/db/sshd-off
+
+# In a chroot the processes and launchd are those of the system outside.
+in_chroot() {
+	case $(stat -f %i /) in 2|34) ;; *) return 0 ;; esac
+	[ "$(df -P / 2>/dev/null | awk 'NR == 2 { print $NF }')" != / ]
+}
+
+# The preinst found that ssh was switched off in /etc/rc.
+if [ "$1" = configure ] && [ -e "$off" ]; then
+	if ! grep -q '<key>Disabled</key>' "$job"; then
+		awk '{ print } $0 == "<dict>" { print "\t<key>Disabled</key>\n\t<true/>" }' "$job" > "$job.new"
+		chmod 644 "$job.new"
+		sync
+		mv "$job.new" "$job"
+	fi
+	# After a start in between, launchd has the job as it was before, and only
+	# the note keeps it from starting sshd.
+	if [ -z "$DPKG_ROOT" ] && ! in_chroot; then
+		launchctl unload "$job" 2>/dev/null || :
+	fi
+	rm "$off"
+	echo "openssh: ssh stays off, as you had switched it off in /etc/rc. To switch it on:"
+	echo "  launchctl load -w ${job#"$DPKG_ROOT"}"
+fi

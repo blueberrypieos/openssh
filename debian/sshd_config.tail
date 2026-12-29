@@ -1,0 +1,6 @@
+
+AcceptEnv LANG LC_*
+UsePAM yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no

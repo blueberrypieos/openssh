@@ -1,3 +1,18 @@
+openssh (10.6p1+ds1-3) blueberry-pie-os; urgency=medium
+
+  * sshd reads /etc/ssh/sshd_config.d/*.conf before its other settings.
+  * sshd reads /var/run/sshd_config.d/*.conf, where the system says at each
+    start whether it takes passwords. Without that, it takes only keys.
+    pie-login-policy of base-files 22 writes it.
+  * sshd is a launchd job now. It comes back by itself when it ends. To
+    switch ssh off, also over upgrades:
+    launchctl unload -w \
+      /System/Library/LaunchDaemons/com.blueberrypieos.system.sshd.plist
+    load -w switches it on again. An /etc/rc of your own that starts sshd
+    keeps working. If you had switched ssh off there, it stays off.
+
+ -- Maxwell <maxwell@blueberrypieos.com>  Mon, 28 Dec 2026 04:03:36 +0000
+
 openssh (10.6p1+ds1-2) blueberry-pie-os; urgency=medium
 
   * Build-Depend on pietoolchain-host and pietoolchain-sdk.

@@ -1,0 +1,206 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 The Blueberry Pie OS Authors
+#
+# usage: sshd-start [again]
+#
+# The launchd job com.blueberrypieos.system.sshd runs it, and it becomes
+# sshd. To switch ssh off, also over upgrades:
+#   launchctl unload -w /System/Library/LaunchDaemons/com.blueberrypieos.system.sshd.plist
+# and on again: the same with load -w.
+#
+# While another program listens on sshd's port, such as an sshd that /etc/rc
+# started, it waits. Then it asks the programs in
+# /usr/libexec/pie-before-sshd.d. Each gets the number of seconds that sshd has
+# waited, and has 40 s.
+#
+# 10-login-policy says who may log in with a password. It prints one word:
+#   usual  what /etc/ssh/sshd_config says
+#   match  nobody but those that a Match block there allows
+#   none   nobody, whatever is there
+# If it is missing, fails or prints something else, that is none, after a few
+# more tries.
+#
+# The others are asked in the order of their names. A name has only letters,
+# digits, _ and -; other files are left out.
+#   Exit status 0: ready. Each line it prints is one argument for sshd, with
+#   its spaces and without a shell looking at it: "-oPort=2222", or "-h" and
+#   the file's name on the next line.
+#   Any other, also after a signal, or a program that cannot be run: not
+#   ready. What it prints is the reason. All are asked again after a pause,
+#   which grows to a minute.
+# Unless one of them names a host key with -h, missing host keys are made in
+# /etc/ssh. sshd starts once "sshd -t" accepts its settings. The console and
+# the system log get each reason to wait once.
+#
+# again is for a program whose answer has changed: the job starts anew. Sessions
+# go on. If an sshd that is not the job's runs, it only reads its settings
+# again, and the job waits on.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 022
+
+label=com.blueberrypieos.system.sshd
+sshd=/usr/sbin/sshd
+programs=/usr/libexec/pie-before-sshd.d
+login=10-login-policy
+# A Match block counts before all else that sshd reads, and ends with its file.
+fixed=/usr/share/openssh/no-passwords
+fixed_text="Include $fixed.match
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+Include /etc/ssh/sshd_config
+Match all
+	PasswordAuthentication no
+	KbdInteractiveAuthentication no"
+
+if [ "${1:-}" = again ]; then
+	job=$(launchctl list | awk -v label="$label" '$3 == label { print $1 }')
+	other=$(cat /var/run/sshd.pid 2>/dev/null)
+	if [ -n "$other" ] && [ "$other" != "$job" ]; then
+		case $(ps -o command= -p "$other") in sshd:*) kill -HUP "$other"; exit ;; esac
+	fi
+	case $job in ""|*[!0-9]*) ;; *) kill -s TERM -- "-$job" ;; esac
+	exit 0
+fi
+
+once() {
+	case $told in *"|$*|"*) return ;; esac
+	told="$told|$*|"
+	logger -t sshd-start "$*"
+	# A console that was stopped takes nothing, and must not stop sshd.
+	echo "sshd-start: $*" > /dev/console &
+	writer=$!
+	n=0
+	while [ $n -lt 20 ]; do
+		case $(ps -o stat= -p $writer) in ""|Z*) break ;; esac
+		sleep 0.1
+		n=$((n + 1))
+	done
+	kill -KILL $writer 2>/dev/null
+	wait $writer 2>/dev/null
+}
+
+# port_used: sets ports, each of sshd's once, and used, the addresses there that
+# somebody listens on.
+port_used() {
+	ports=$($sshd -G 2>/dev/null | awk 'tolower($1) ~ /^(port|listenaddress)$/ { sub(/.*:/, "", $2); if (!seen[$2]++) printf "%s ", $2 }')
+	used=$(netstat -an -p tcp | awk -v ports="${ports:-22}" '
+		BEGIN { n = split(ports, p); for (i = 1; i <= n; i++) ours[p[i]] = 1 }
+		$NF == "LISTEN" { port = $4; sub(/.*[.]/, "", port); if (port in ours) printf "%s ", $4 }')
+	[ -n "$used" ]
+}
+
+# holder: the program that port_used found, as far as lsof knows it. It costs
+# more than a look at the port.
+holder() {
+	for port in ${ports:-22}; do
+		lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR == 2 { print ": " $1 ", process " $2 ", user " $3 }'
+	done | head -n 1
+}
+
+# end PID: a program with all it has started. It stands still first, so that it
+# does not go on when a child ends. sshd takes over this job, and launchd starts
+# a job anew only once nothing of it is left, so nothing may stay behind.
+end() {
+	kill -STOP "$1"
+	for child in $(ps -axo pid=,ppid= | awk -v p="$1" '$2 == p { print $1 }'); do
+		( end "$child" )
+	done
+	kill -KILL "$1"
+}
+
+# ask FILE: sets answer. If something that the program started outlives it and
+# keeps its output open, this job ends, and launchd starts it anew.
+ask() {
+	( sleep 50; once "${1##*/}: what it started does not end"; kill -s KILL -- "-$$" ) > /dev/null 2>&1 &
+	last=$!
+	answer=$(
+		"$1" "$waited" 2>/dev/null &
+		program=$!
+		( sleep 40; end $program ) > /dev/null 2>&1 &
+		guard=$!
+		wait $program
+		status=$?
+		end $guard 2>/dev/null
+		exit $status
+	)
+	status=$?
+	end $last 2>/dev/null
+	wait $last 2>/dev/null
+	[ $status -le 128 ] || answer="ended by signal $((status - 128)); it has 40 s"
+	return $status
+}
+
+told= waited=0 pause=1
+newline='
+'
+while [ -e /var/db/sshd-off ]; do
+	once "ssh was switched off in /etc/rc, and the upgrade of openssh is not finished"
+	sleep 10
+done
+while :; do
+	known= rest=5
+	while port_used; do
+		now="$used$(cat /var/run/sshd.pid 2>/dev/null)"
+		if [ "$now" != "$known" ]; then
+			known=$now rest=5
+			once "another program listens on sshd's port; this job starts sshd within a minute of its end$(holder)"
+		fi
+		sleep $rest
+		rest=$((rest * 2))
+		[ $rest -le 60 ] || rest=60
+	done
+	why= from= keys=
+	set --
+	ask "$programs/$login"
+	case $?-$answer in
+	0-usual) ;;
+	0-match) from="; $login: match" && set -- -oPasswordAuthentication=no -oKbdInteractiveAuthentication=no ;;
+	0-none) from="; $login: none" && set -- "-f$fixed" ;;
+	*)
+		if [ $waited -lt 7 ]; then
+			why="$login: ${answer:-no answer}"
+		else
+			once "nobody can log in with a password, as $login does not say who may: ${answer:-no answer}"
+			set -- "-f$fixed"
+		fi
+		;;
+	esac
+	if [ "${1:-}" = "-f$fixed" ] && [ "$(cat "$fixed" "$fixed.match" 2>/dev/null | grep -v '^#')" != "$fixed_text" ]; then
+		why="$fixed or $fixed.match is damaged: install openssh again"
+	fi
+	for f in "$programs"/*; do
+		name=${f##*/}
+		case $name in "*"|*[!A-Za-z0-9_-]*|$login) continue ;; esac
+		[ -z "$why" ] || break
+		if ! ask "$f"; then
+			why="$name: ${answer:-not ready}"
+			break
+		fi
+		[ -z "$answer" ] || from="$from; $name: $(echo "$answer" | tr '\n' ' ')"
+		IFS=$newline
+		set -f
+		for argument in $answer; do
+			set -- "$@" "$argument"
+			case $argument in -h*) keys=named ;; esac
+		done
+		set +f
+		unset IFS
+	done
+	if [ -z "$why" ]; then
+		[ -n "$keys" ] || ssh-keygen -A > /dev/null
+		if why=$($sshd -t "$@" 2>&1); then
+			own=$($sshd -G 2>/dev/null | awk 'tolower($1) == "hostkey" && $2 !~ /^\/etc\/ssh\/ssh_host_/ { printf " %s", $2 }')
+			[ -z "$keys" ] || [ -z "$own" ] || logger -t sshd-start "these programs name the host keys: a HostKey of" \
+				"sshd_config counts only if they name none of its type:$own"
+			exec $sshd -D "$@"
+		fi
+		why="sshd -t: $why${from:+. Options$from}"
+	fi
+	once "sshd waits. $why"
+	sleep "$pause"
+	waited=$((waited + pause))
+	pause=$((pause * 2))
+	[ $pause -le 60 ] || pause=60
+done

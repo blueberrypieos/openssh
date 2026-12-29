@@ -1,0 +1,20 @@
+#!/bin/sh
+# SPDX-License-Identifier: BSD-2-Clause
+# Copyright (c) 2026 The Blueberry Pie OS Authors
+set -e
+job=$DPKG_ROOT/System/Library/LaunchDaemons/com.blueberrypieos.system.sshd.plist
+off=$DPKG_ROOT/private/var/db/sshd-off
+
+case $1 in
+remove|abort-install)
+	# dpkg leaves configuration files. launchd reads only names that end in
+	# .plist, and would try to start what is gone. The preinst brings it back.
+	[ ! -e "$job" ] || mv "$job" "$job.removed"
+	;;
+abort-upgrade)
+	if dpkg --compare-versions "$2" lt 10.6p1+ds1-3~; then
+		rm -f "$job" "$job.new" "$off"
+	fi
+	;;
+purge) rm -f "$job.removed" "$job.new" "$off" ;;
+esac
